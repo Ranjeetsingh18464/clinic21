@@ -1,0 +1,183 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function getUserId() {
+      return request.auth.uid;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && getUserId() == userId;
+    }
+
+    function hasRole(role) {
+      return isAuthenticated()
+        && exists(/databases/$(database)/documents/users/$(getUserId()))
+        && get(/databases/$(database)/documents/users/$(getUserId())).data.role == role;
+    }
+
+    function isSuperAdmin() {
+      return hasRole('super_admin');
+    }
+
+    function isAdmin() {
+      return hasRole('admin');
+    }
+
+    function isStaff() {
+      return isAuthenticated()
+        && exists(/databases/$(database)/documents/users/$(getUserId()))
+        && (
+          get(/databases/$(database)/documents/users/$(getUserId())).data.role == 'admin'
+          || get(/databases/$(database)/documents/users/$(getUserId())).data.role == 'receptionist'
+          || get(/databases/$(database)/documents/users/$(getUserId())).data.role == 'doctor'
+          || get(/databases/$(database)/documents/users/$(getUserId())).data.role == 'compounder'
+        );
+    }
+
+    function isStaffOfClinic(clinicId) {
+      return isStaff()
+        && exists(/databases/$(database)/documents/users/$(getUserId()))
+        && get(/databases/$(database)/documents/users/$(getUserId())).data.clinicId == clinicId;
+    }
+
+    function isPatient() {
+      return hasRole('patient');
+    }
+
+    // ── Users ──
+    match /users/{userId} {
+      // Read: any authenticated user (user profiles are not sensitive — passwords are in Firebase Auth)
+      allow read: if isAuthenticated();
+
+      // Create: self-register, setup super-admin, auto-recovery, or admin/super_admin creating staff
+      allow create: if isAuthenticated() && (
+        isOwner(userId)
+        || isSuperAdmin()
+        || isAdmin()
+      );
+
+      // Update: owner (limited), admin (same clinic), or super admin
+      allow update: if isAuthenticated() && (
+        isOwner(userId)
+        || isSuperAdmin()
+        || (isAdmin() && exists(/databases/$(database)/documents/users/$(getUserId()))
+            && get(/databases/$(database)/documents/users/$(getUserId())).data.clinicId
+               == get(/databases/$(database)/documents/users/$(userId)).data.clinicId)
+      );
+
+      allow delete: if isSuperAdmin();
+    }
+
+    // ── Clinics ──
+    match /clinics/{clinicId} {
+      allow read: if isAuthenticated() && (
+        isSuperAdmin()
+        || isAdmin()
+      );
+      allow create: if isSuperAdmin();
+      allow update: if isSuperAdmin() || isAdmin();
+      allow delete: if isSuperAdmin();
+    }
+
+    // ── Patients ──
+    match /patients/{patientId} {
+      allow read: if isAuthenticated() && (
+        isSuperAdmin()
+        || isAdmin()
+        || isStaff()
+        || isOwner(patientId)
+      );
+      allow create: if isAuthenticated();
+      allow update: if isAuthenticated();
+      allow delete: if isSuperAdmin();
+    }
+
+    // ── Appointments ──
+    match /appointments/{appointmentId} {
+      allow read: if isAuthenticated() && (
+        isSuperAdmin()
+        || isAdmin()
+        || isStaff()
+        || (exists(/databases/$(database)/documents/appointments/$(appointmentId))
+            && get(/databases/$(database)/documents/appointments/$(appointmentId)).data.userId == getUserId())
+        || (exists(/databases/$(database)/documents/appointments/$(appointmentId))
+            && get(/databases/$(database)/documents/appointments/$(appointmentId)).data.patientId == getUserId())
+        || (exists(/databases/$(database)/documents/appointments/$(appointmentId))
+            && get(/databases/$(database)/documents/appointments/$(appointmentId)).data.doctorId == getUserId())
+      );
+      allow create: if isAuthenticated();
+      allow update: if isAuthenticated();
+      allow delete: if isSuperAdmin();
+    }
+
+    // ── Prescriptions ──
+    match /prescriptions/{prescriptionId} {
+      allow read: if isAuthenticated() && (
+        isSuperAdmin()
+        || isAdmin()
+        || isStaff()
+        || (exists(/databases/$(database)/documents/prescriptions/$(prescriptionId))
+            && get(/databases/$(database)/documents/prescriptions/$(prescriptionId)).data.userId == getUserId())
+        || (exists(/databases/$(database)/documents/prescriptions/$(prescriptionId))
+            && get(/databases/$(database)/documents/prescriptions/$(prescriptionId)).data.patientId == getUserId())
+      );
+      allow create: if isAuthenticated();
+      allow update: if isAuthenticated();
+      allow delete: if isSuperAdmin();
+    }
+
+    // ── Medicines ──
+    match /medicines/{medicineId} {
+      allow read: if isAuthenticated();
+      allow create: if isSuperAdmin() || isAdmin();
+      allow update: if isSuperAdmin() || isAdmin();
+      allow delete: if isSuperAdmin() || isAdmin();
+    }
+
+    // ── Procedures ──
+    match /procedures/{procedureId} {
+      allow read: if isAuthenticated() && (
+        isSuperAdmin()
+        || isAdmin()
+        || isStaff()
+        || (exists(/databases/$(database)/documents/procedures/$(procedureId))
+            && get(/databases/$(database)/documents/procedures/$(procedureId)).data.patientId == getUserId())
+      );
+      allow create: if isAuthenticated();
+      allow update: if isAuthenticated();
+      allow delete: if isSuperAdmin();
+    }
+
+    // ── Payments ──
+    match /payments/{paymentId} {
+      allow read: if isAuthenticated() && (
+        isSuperAdmin()
+        || isAdmin()
+        || isStaff()
+        || (exists(/databases/$(database)/documents/payments/$(paymentId))
+            && get(/databases/$(database)/documents/payments/$(paymentId)).data.patientId == getUserId())
+      );
+      allow create: if isAuthenticated();
+      allow update: if isSuperAdmin() || isAdmin();
+      allow delete: if isSuperAdmin();
+    }
+
+    // ── Audit logs ──
+    match /audit_logs/{logId} {
+      allow read: if isSuperAdmin() || isAdmin();
+      allow create: if isAuthenticated();
+      allow update, delete: if false;
+    }
+
+    // ── Settings ──
+    match /settings/{settingId} {
+      allow read: if isAuthenticated();
+      allow write: if isSuperAdmin() || isAdmin();
+    }
+  }
+}
